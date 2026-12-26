@@ -554,6 +554,60 @@ export const PrinterSettingsView: React.FC<PrinterSettingsViewProps> = ({
           </label>
         </section>
 
+        <section className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 text-xs text-amber-950 space-y-2">
+          <div className="font-extrabold text-amber-900 flex items-center gap-2">
+            <Info className="w-4 h-4 shrink-0" /> Printer Troubleshooting
+          </div>
+          <div>
+            <strong>Destination list is controlled by Windows and the browser:</strong> Print Bill
+            opens the browser's native print dialog with <code>window.print()</code>. ShopiQ
+            neither knows nor sets which printers are installed. Installed Windows printers — such
+            as a POSIFLOW 58mm printer using the <strong>POS-58</strong> driver — appear in
+            Chrome and Edge only when Windows exposes them to that browser session.
+          </div>
+          <div>
+            <strong>If Edge lists POS-58 but Chrome shows only PDF destinations:</strong>
+          </div>
+          <ul className="list-disc pl-5 space-y-1">
+            <li>
+              Confirm both browsers run under the <strong>same Windows user account</strong>. A
+              printer installed per-user for your normal account may not appear in Chrome if it is
+              started as administrator, under another Windows profile, or inside a different
+              desktop/session.
+            </li>
+            <li>
+              Open Windows <strong>Settings → Bluetooth &amp; devices → Printers &amp; scanners</strong>,
+              confirm POS-58 is present and not marked offline, and use
+              <strong> Print a test page</strong>. Make sure the Windows printer name matches what
+              you expect in Chrome (for example POS-58 or POSIFLOW 58printer).
+            </li>
+            <li>
+              If the printer was added for another user only, remove it and re-add it while signed
+              in as the Windows user that runs Chrome, or install the POS-58 driver for all users.
+            </li>
+            <li>
+              Restart the Windows <strong>Print Spooler</strong> service
+              (<code>services.msc</code> → Print Spooler → Restart), then fully restart Chrome and
+              try Print Bill again.
+            </li>
+            <li>
+              In Chrome's print dialog open <strong>More settings</strong> and use
+              <strong> Print using system dialog</strong> if available; this opens the native
+              Windows print dialog where POS-58 can be selected directly.
+            </li>
+            <li>
+              Update or reinstall the POS-58 driver from the printer vendor, then verify the same
+              printer appears in Notepad's print dialog in Chrome. If it does not appear there,
+              the issue is outside ShopiQ.
+            </li>
+          </ul>
+          <div>
+            No website CSS or JavaScript can add a missing Windows printer to Chrome's destination
+            list. ShopiQ keeps the receipt at 58mm paper width with a 48mm printable area and uses
+            standard browser printing in both Chrome and Edge.
+          </div>
+        </section>
+
         <section className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-2">
           <div className="font-extrabold text-slate-800">POSIFLOW 58printer notes</div>
           <div>

@@ -234,7 +234,7 @@ export function buildPosiflowReceiptMarkup(
   config: ReceiptRenderConfig,
 ): string {
   const paperWidthMm = config.paperWidthMm === 80 ? 80 : 58;
-  const sidePaddingMm = paperWidthMm === 80 ? 4.5 : 5.5;
+  const sidePaddingMm = paperWidthMm === 80 ? 4 : 5;
   const scale = textScaleFor(config);
   const shopName = doc.businessName || doc.header || 'ShopIQ';
   const branchName =
