@@ -4,7 +4,6 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import { and, desc, eq, inArray, like, ne, or, sql } from 'drizzle-orm';
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import { db, ensureSchemaAndSeed, getUserByEmail, resetDatabaseToSeed, usingInMemoryDb } from './src/db/index.ts';
 import * as schema from './src/db/schema.ts';
@@ -411,7 +410,7 @@ async function fetchBootstrapData(domainKey: string) {
   };
 }
 
-async function startServer() {
+export async function createApp() {
   await ensureSchemaAndSeed();
 
   const app = express();
@@ -2465,6 +2464,12 @@ async function startServer() {
     }
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = await createApp();
+
   // --- Vite / Static Frontend ---
   if (IS_PROD) {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -2473,6 +2478,7 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
       appType: 'spa',
@@ -2550,7 +2556,18 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start ShopiQ server:', err);
-  process.exit(1);
-});
+let cachedAppPromise: Promise<express.Express> | null = null;
+
+export function getApp(): Promise<express.Express> {
+  if (!cachedAppPromise) {
+    cachedAppPromise = createApp();
+  }
+  return cachedAppPromise;
+}
+
+if (!process.env.VERCEL) {
+  startServer().catch((err) => {
+    console.error('Failed to start ShopiQ server:', err);
+    process.exit(1);
+  });
+}
