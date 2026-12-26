@@ -1,4 +1,5 @@
 import type { ReceiptDocument, ReceiptRenderConfig } from './receiptEscpos.ts';
+import { printHtmlDocument } from './browserPrint.ts';
 
 const FONT_FAMILY = 'Arial, Helvetica, sans-serif';
 
@@ -372,64 +373,5 @@ body { width: ${paperWidthMm}mm; }
 }
 
 export function printReceiptHtmlWithSystemDialog(html: string, title: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (typeof document === 'undefined' || typeof window === 'undefined') {
-      reject(new Error('System printing is only available in a browser.'));
-      return;
-    }
-
-    const iframe = document.createElement('iframe');
-    iframe.title = title;
-    iframe.setAttribute('aria-hidden', 'true');
-    iframe.style.cssText =
-      'position:fixed;right:0;bottom:0;width:0;height:0;border:0;opacity:0;pointer-events:none;';
-    document.body.appendChild(iframe);
-
-    const win = iframe.contentWindow;
-    const targetDoc = iframe.contentDocument;
-    if (!win || !targetDoc) {
-      iframe.remove();
-      reject(new Error('Could not open the system print view.'));
-      return;
-    }
-
-    let settled = false;
-    const removeLater = () => {
-      window.setTimeout(() => iframe.remove(), 1200);
-    };
-    const fail = (message: string) => {
-      if (settled) return;
-      settled = true;
-      iframe.remove();
-      reject(new Error(message));
-    };
-    const triggerPrint = () => {
-      if (settled) return;
-      try {
-        win.focus();
-        win.print();
-        settled = true;
-        removeLater();
-        resolve();
-      } catch {
-        fail('Could not open the system print dialog. Allow printing for this site and try again.');
-      }
-    };
-
-    try {
-      targetDoc.open();
-      targetDoc.write(html);
-      targetDoc.close();
-      if (targetDoc.fonts?.ready) {
-        void targetDoc.fonts.ready.then(
-          () => window.setTimeout(triggerPrint, 60),
-          () => window.setTimeout(triggerPrint, 60),
-        );
-      } else {
-        window.setTimeout(triggerPrint, 80);
-      }
-    } catch (err) {
-      fail(err instanceof Error ? err.message : 'Could not prepare the receipt for printing.');
-    }
-  });
+  return printHtmlDocument(html, title);
 }

@@ -1,5 +1,6 @@
 import { formatINR } from '../shared/catalog.ts';
 import type { Product, StoreSettings } from '../types/shopiq.ts';
+import { printHtmlDocument as printBrowserDocument } from './browserPrint.ts';
 import {
   buildBarcodeSvgMarkup,
   CODE128_QUIET_ZONE_MODULES,
@@ -361,40 +362,9 @@ ${toolbarHtml}
  * the main website navigation/buttons out of the printed output.
  */
 export function printHtmlDocument(html: string): void {
-  const existing = document.getElementById('shopiq-print-frame');
-  if (existing) existing.remove();
-
-  const iframe = document.createElement('iframe');
-  iframe.id = 'shopiq-print-frame';
-  iframe.setAttribute('aria-hidden', 'true');
-  iframe.style.position = 'fixed';
-  iframe.style.left = '-9999px';
-  iframe.style.top = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
-  iframe.style.border = '0';
-  iframe.style.opacity = '0';
-  iframe.style.pointerEvents = 'none';
-  document.body.appendChild(iframe);
-
-  const doc = iframe.contentDocument;
-  const win = iframe.contentWindow;
-  if (!doc || !win) {
-    iframe.remove();
-    return;
-  }
-  doc.open();
-  doc.write(html);
-  doc.close();
-
-  window.setTimeout(() => {
-    try {
-      win.focus();
-      win.print();
-    } finally {
-      window.setTimeout(() => iframe.remove(), 60000);
-    }
-  }, 150);
+  void printBrowserDocument(html, 'Barcode Labels').catch(() => {
+    /* ignore print errors from the label sheet helper */
+  });
 }
 
 export function openLabelPrintPage(html: string): void {

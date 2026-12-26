@@ -430,7 +430,7 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
       await printReceiptDocument(html);
       setPrintStatus({
         type: 'info',
-        text: `System print dialog opened for ${width} receipt. Select your SEZNIK Josh printer and confirm. The browser cannot verify that paper was physically printed.`,
+        text: `System print dialog opened for ${width} receipt. Select your installed receipt printer and confirm. The browser cannot verify that paper was physically printed.`,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to open the print dialog.';

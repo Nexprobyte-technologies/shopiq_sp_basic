@@ -1,4 +1,5 @@
 import type { ManualBillItem, PaperWidth, StoreSettings } from '../types/shopiq.ts';
+import { printHtmlDocument } from './browserPrint.ts';
 
 export interface ReceiptBill {
   billNo: string;
@@ -217,69 +218,5 @@ export function buildReceiptHtml(
  * physical print completed.
  */
 export function printReceiptDocument(html: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (typeof document === 'undefined' || typeof window === 'undefined') {
-      reject(new Error('Printing is only available in the browser.'));
-      return;
-    }
-    try {
-      const iframe = document.createElement('iframe');
-      iframe.setAttribute('aria-hidden', 'true');
-      iframe.setAttribute('tabindex', '-1');
-      iframe.style.position = 'fixed';
-      iframe.style.right = '0';
-      iframe.style.bottom = '0';
-      iframe.style.width = '0';
-      iframe.style.height = '0';
-      iframe.style.border = '0';
-      iframe.style.visibility = 'hidden';
-
-      let settled = false;
-      const cleanup = () => {
-        window.setTimeout(() => {
-          try {
-            iframe.remove();
-          } catch {
-            /* ignore */
-          }
-        }, 1000);
-      };
-      const fail = (message: string) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(new Error(message));
-      };
-      const succeed = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve();
-      };
-
-      iframe.onload = () => {
-        try {
-          const win = iframe.contentWindow;
-          if (!win) {
-            fail('Printing is not supported in this browser.');
-            return;
-          }
-          win.focus();
-          if (typeof win.print !== 'function') {
-            fail('This browser does not support printing.');
-            return;
-          }
-          win.print();
-          succeed();
-        } catch (err) {
-          fail(err instanceof Error ? err.message : 'Unable to open the print dialog.');
-        }
-      };
-
-      iframe.srcdoc = html;
-      document.body.appendChild(iframe);
-    } catch (err) {
-      reject(err instanceof Error ? err : new Error('Unable to open the print dialog.'));
-    }
-  });
+  return printHtmlDocument(html, 'Receipt');
 }

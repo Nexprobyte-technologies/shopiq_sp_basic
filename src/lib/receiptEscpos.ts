@@ -1,4 +1,5 @@
 import type { InvoiceRecord, StoreSettings } from '../types/shopiq.ts';
+import { printHtmlDocument } from './browserPrint.ts';
 import {
   connectEscPosPrinter,
   type PrinterConnection,
@@ -1202,58 +1203,5 @@ export async function printCanvasWithSystemDialog(
 </body>
 </html>`;
 
-  const iframe = document.createElement('iframe');
-  iframe.title = title;
-  iframe.setAttribute('aria-hidden', 'true');
-  iframe.style.cssText =
-    'position:fixed;right:0;bottom:0;width:0;height:0;border:0;opacity:0;pointer-events:none;';
-  document.body.appendChild(iframe);
-
-  const win = iframe.contentWindow;
-  const doc = iframe.contentDocument;
-  if (!win || !doc) {
-    iframe.remove();
-    throw new Error('Could not open the system print view.');
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const removeLater = () => {
-      window.setTimeout(() => iframe.remove(), 1200);
-    };
-    const fail = (message: string) => {
-      if (settled) return;
-      settled = true;
-      iframe.remove();
-      reject(new Error(message));
-    };
-    const triggerPrint = () => {
-      if (settled) return;
-      try {
-        win.focus();
-        win.print();
-        settled = true;
-        removeLater();
-        resolve();
-      } catch {
-        fail('Could not open the system print dialog. Allow printing for this site and try again.');
-      }
-    };
-
-    doc.open();
-    doc.write(html);
-    doc.close();
-
-    const img = doc.getElementById('receipt-image') as HTMLImageElement | null;
-    if (img && !img.complete) {
-      img.addEventListener('load', () => window.setTimeout(triggerPrint, 60), { once: true });
-      img.addEventListener(
-        'error',
-        () => fail('Could not prepare the receipt image for system printing.'),
-        { once: true },
-      );
-    } else {
-      window.setTimeout(triggerPrint, 80);
-    }
-  });
+  await printHtmlDocument(html, title);
 }
