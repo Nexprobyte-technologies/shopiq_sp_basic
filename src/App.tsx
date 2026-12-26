@@ -14,7 +14,7 @@ import { SettingsView } from './components/SettingsView.tsx';
 import { StoreSetView } from './components/StoreSetView.tsx';
 import { usePosiflowPrinter } from './hooks/usePosiflowPrinter.ts';
 import { useRealtimeSocket } from './hooks/useRealtimeSocket.ts';
-import { apiRequest } from './lib/api.ts';
+import { ApiError, apiRequest, setUnauthorizedHandler } from './lib/api.ts';
 import { BUSINESS_DOMAINS } from './shared/catalog.ts';
 import type {
   BootstrapPayload,
@@ -29,6 +29,18 @@ import type {
 } from './types/shopiq.ts';
 
 const DOMAIN_STORAGE_KEY = 'shopiq.domainKey';
+const SESSION_STORAGE_KEY = 'shopiq.session.v1';
+const CART_STORAGE_KEY = 'shopiq.cart.v1';
+
+interface StoredSession {
+  token: string;
+  user: UserSession;
+}
+
+interface StoredCart {
+  ownerEmail: string | null;
+  items: CartItem[];
+}
 
 const readStoredDomain = (): string | null => {
   try {
@@ -40,9 +52,85 @@ const readStoredDomain = (): string | null => {
   return null;
 };
 
+const readStoredSession = (): StoredSession | null => {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredSession> | null;
+    if (
+      parsed &&
+      typeof parsed.token === 'string' &&
+      parsed.token.length > 0 &&
+      parsed.user &&
+      typeof parsed.user.id === 'number' &&
+      typeof parsed.user.email === 'string' &&
+      typeof parsed.user.name === 'string' &&
+      typeof parsed.user.role === 'string' &&
+      typeof parsed.user.profile === 'string'
+    ) {
+      return { token: parsed.token, user: parsed.user as UserSession };
+    }
+  } catch {
+    // ignore corrupted storage
+  }
+  return null;
+};
+
+const writeStoredSession = (session: StoredSession | null): void => {
+  try {
+    if (session) localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    else localStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+};
+
+const readStoredCart = (): StoredCart | null => {
+  try {
+    const raw = localStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredCart> | null;
+    if (parsed && Array.isArray(parsed.items)) {
+      const items = parsed.items.filter(
+        (item) =>
+          item &&
+          item.product &&
+          typeof item.product.id === 'number' &&
+          typeof item.qty === 'number' &&
+          typeof item.discount === 'number',
+      );
+      return {
+        ownerEmail: typeof parsed.ownerEmail === 'string' ? parsed.ownerEmail : null,
+        items,
+      };
+    }
+  } catch {
+    // ignore corrupted storage
+  }
+  return null;
+};
+
+const writeStoredCart = (items: CartItem[], ownerEmail: string | null): void => {
+  try {
+    if (items.length === 0) {
+      localStorage.removeItem(CART_STORAGE_KEY);
+    } else {
+      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify({ ownerEmail, items }));
+    }
+  } catch {
+    // ignore storage errors
+  }
+};
+
 export default function App() {
-  const [token, setToken] = useState<string | null>(null);
-  const [user, setUser] = useState<UserSession | null>(null);
+  const [restoredSession] = useState<StoredSession | null>(() => readStoredSession());
+  const [restoredCart] = useState<StoredCart | null>(() => readStoredCart());
+  const [token, setToken] = useState<string | null>(() => restoredSession?.token ?? null);
+  const [user, setUser] = useState<UserSession | null>(() => restoredSession?.user ?? null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [cartOwner, setCartOwner] = useState<string | null>(
+    () => restoredCart?.ownerEmail ?? restoredSession?.user.email ?? null,
+  );
   const [domainKey, setDomainKey] = useState<string>(
     () => readStoredDomain() ?? 'supermarket',
   );
@@ -50,7 +138,7 @@ export default function App() {
   const [globalSearch, setGlobalSearch] = useState<string>('');
   const [data, setData] = useState<BootstrapPayload | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cart, setCart] = useState<CartItem[]>(() => restoredCart?.items ?? []);
   const [pendingDomainSwitch, setPendingDomainSwitch] = useState<string | null>(null);
   const [uploadModalOpen, setUploadModalOpen] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -74,6 +162,7 @@ export default function App() {
         );
         setData(res);
       } catch (err) {
+        if (err instanceof ApiError && err.status === 401) return;
         showToast(err instanceof Error ? err.message : 'Failed to load data');
       } finally {
         setLoading(false);
@@ -91,6 +180,29 @@ export default function App() {
   }, [domainKey]);
 
   useEffect(() => {
+    writeStoredSession(token && user ? { token, user } : null);
+  }, [token, user]);
+
+  useEffect(() => {
+    writeStoredCart(cart, cartOwner ?? user?.email ?? null);
+  }, [cart, cartOwner, user]);
+
+  useEffect(() => {
+    setUnauthorizedHandler((error) => {
+      setAuthNotice(
+        error.code === 'SESSION_EXPIRED'
+          ? 'Your session expired. Please sign in again — your current bill items have been kept.'
+          : 'Your session is no longer valid. Please sign in again — your current bill items have been kept.',
+      );
+      setToken(null);
+      setUser(null);
+      setData(null);
+      writeStoredSession(null);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
     if (token) {
       void loadBootstrap(token, domainKey);
     }
@@ -105,11 +217,19 @@ export default function App() {
   });
 
   const handleAuthenticated = (newToken: string, loggedUser: UserSession) => {
+    if (
+      cartOwner &&
+      cartOwner.trim().toLowerCase() !== loggedUser.email.trim().toLowerCase()
+    ) {
+      setCart([]);
+    }
+    setCartOwner(loggedUser.email);
     setToken(newToken);
     setUser(loggedUser);
+    writeStoredSession({ token: newToken, user: loggedUser });
+    setAuthNotice(null);
     setDomainKey(readStoredDomain() ?? loggedUser.profile ?? 'supermarket');
     setActiveNav('dashboard');
-    setCart([]);
   };
 
   const handleLogout = () => {
@@ -118,6 +238,10 @@ export default function App() {
     setUser(null);
     setData(null);
     setCart([]);
+    setCartOwner(null);
+    setAuthNotice(null);
+    writeStoredSession(null);
+    writeStoredCart([], null);
   };
 
   const handleSelectDomain = (nextKey: string) => {
@@ -180,7 +304,7 @@ export default function App() {
   };
 
   if (!token || !user) {
-    return <AuthScreen onAuthenticated={handleAuthenticated} />;
+    return <AuthScreen onAuthenticated={handleAuthenticated} notice={authNotice} />;
   }
 
   const currentDomain =

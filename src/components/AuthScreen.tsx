@@ -17,9 +17,10 @@ import type { UserSession } from '../types/shopiq.ts';
 
 interface AuthScreenProps {
   onAuthenticated: (token: string, user: UserSession) => void;
+  notice?: string | null;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated, notice }) => {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('demo@shopiq.com');
   const [password, setPassword] = useState('demo123');
@@ -185,6 +186,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                   : 'Register a store owner or cashier account persisted in PostgreSQL.'}
               </p>
             </div>
+
+            {notice && (
+              <div className="mb-4 px-4 py-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-sm font-medium">
+                {notice}
+              </div>
+            )}
 
             {error && (
               <div className="mb-4 px-4 py-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium">

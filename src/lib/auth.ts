@@ -21,10 +21,45 @@ declare global {
 }
 
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+let warnedAboutFallbackSecret = false;
 
 function getSessionSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim();
-  return configured && configured.length >= 16 ? configured : EPHEMERAL_FALLBACK_SECRET;
+  if (configured && configured.length >= 16) return configured;
+
+  // Serverless deployments (Vercel) run several isolated instances. A random
+  // per-process fallback would invalidate tokens between invocations, so derive
+  // a stable fallback from deployment identifiers when SESSION_SECRET is absent.
+  const deploymentId = [
+    process.env.VERCEL_PROJECT_ID,
+    process.env.VERCEL_ENV,
+    process.env.VERCEL_URL,
+    process.env.VERCEL_DEPLOYMENT_ID,
+    process.env.VERCEL_GIT_COMMIT_SHA,
+  ]
+    .filter((value): value is string => Boolean(value && value.trim()))
+    .join('|');
+
+  if (deploymentId) {
+    if (!warnedAboutFallbackSecret) {
+      warnedAboutFallbackSecret = true;
+      console.error(
+        '[auth] SESSION_SECRET is missing or shorter than 16 characters. Using a stable deployment-derived fallback; set SESSION_SECRET in Vercel Production for stronger token security.',
+      );
+    }
+    return crypto
+      .createHmac('sha256', `shopiq-session-v1:${deploymentId}`)
+      .update('shopiq-billing-session-signing-key')
+      .digest('hex');
+  }
+
+  if (!warnedAboutFallbackSecret) {
+    warnedAboutFallbackSecret = true;
+    console.warn(
+      '[auth] SESSION_SECRET is missing or shorter than 16 characters. Using an ephemeral development secret; configure SESSION_SECRET for persistent sessions.',
+    );
+  }
+  return EPHEMERAL_FALLBACK_SECRET;
 }
 
 export function hashPassword(password: string): string {
@@ -57,12 +92,24 @@ export function signSessionToken(user: Omit<SessionUser, 'exp'>, ttlMs = 7 * 24 
   return `${payloadB64}.${signature}`;
 }
 
-export function verifySessionToken(token: string | undefined | null): SessionUser | null {
-  if (!token || typeof token !== 'string') return null;
+export type SessionFailureReason =
+  | 'missing'
+  | 'malformed'
+  | 'invalid_signature'
+  | 'expired'
+  | 'invalid_payload';
+
+export interface SessionVerification {
+  session: SessionUser | null;
+  reason?: SessionFailureReason;
+}
+
+export function verifySessionTokenDetailed(token: string | undefined | null): SessionVerification {
+  if (!token || typeof token !== 'string') return { session: null, reason: 'missing' };
   const parts = token.split('.');
-  if (parts.length !== 2) return null;
+  if (parts.length !== 2) return { session: null, reason: 'malformed' };
   const [payloadB64, sigB64] = parts;
-  if (!payloadB64 || !sigB64) return null;
+  if (!payloadB64 || !sigB64) return { session: null, reason: 'malformed' };
 
   const expectedSig = crypto
     .createHmac('sha256', getSessionSecret())
@@ -71,21 +118,27 @@ export function verifySessionToken(token: string | undefined | null): SessionUse
 
   const sigBuf = Buffer.from(sigB64);
   const expectedBuf = Buffer.from(expectedSig);
-  if (sigBuf.length !== expectedBuf.length) return null;
-  if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) return null;
+  if (sigBuf.length !== expectedBuf.length) return { session: null, reason: 'invalid_signature' };
+  if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return { session: null, reason: 'invalid_signature' };
+  }
 
   try {
     const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as SessionUser;
     if (!parsed || typeof parsed.id !== 'number' || typeof parsed.email !== 'string') {
-      return null;
+      return { session: null, reason: 'invalid_payload' };
     }
     if (typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
-      return null;
+      return { session: null, reason: 'expired' };
     }
-    return parsed;
+    return { session: parsed };
   } catch {
-    return null;
+    return { session: null, reason: 'invalid_payload' };
   }
+}
+
+export function verifySessionToken(token: string | undefined | null): SessionUser | null {
+  return verifySessionTokenDetailed(token).session;
 }
 
 export function extractBearerToken(req: Request): string | null {
@@ -97,12 +150,25 @@ export function extractBearerToken(req: Request): string | null {
 
 export function requireAuth(req: Request, res: Response, next: NextFunction): void {
   const token = extractBearerToken(req);
-  const session = verifySessionToken(token);
-  if (!session) {
-    res.status(401).json({ error: 'Authentication required. Please sign in again.' });
+  const verification = verifySessionTokenDetailed(token);
+  if (!verification.session) {
+    const reason = verification.reason ?? 'invalid_signature';
+    // Log only request metadata and the failure reason. Never log tokens,
+    // passwords, request bodies, or customer information.
+    console.warn('[auth] rejected protected request', {
+      method: req.method,
+      path: req.originalUrl?.split('?')[0] ?? req.path,
+      reason,
+      hasToken: Boolean(token),
+      timestamp: new Date().toISOString(),
+    });
+    res.status(401).json({
+      error: 'Authentication required. Please sign in again.',
+      code: reason === 'expired' ? 'SESSION_EXPIRED' : 'AUTH_REQUIRED',
+    });
     return;
   }
-  req.user = session;
+  req.user = verification.session;
   next();
 }
 
