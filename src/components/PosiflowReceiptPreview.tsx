@@ -9,10 +9,16 @@ import {
   Settings,
   Zap,
 } from 'lucide-react';
-import type { InvoiceRecord, ReceiptConnectionType, StoreSettings } from '../types/shopiq.ts';
+import type {
+  InvoiceRecord,
+  ManualBillRecord,
+  ReceiptConnectionType,
+  StoreSettings,
+} from '../types/shopiq.ts';
 import type { PosiflowPrinterController } from '../hooks/usePosiflowPrinter.ts';
 import {
   buildInvoiceReceiptDocument,
+  buildManualBillReceiptDocument,
   receiptRenderConfigFromSettings,
 } from '../lib/receiptEscpos.ts';
 import {
@@ -21,7 +27,8 @@ import {
 } from '../lib/receiptHtml.ts';
 
 interface PosiflowReceiptPreviewProps {
-  invoice: InvoiceRecord;
+  invoice?: InvoiceRecord;
+  manualBill?: ManualBillRecord;
   settings: StoreSettings;
   printer: PosiflowPrinterController;
   fallbackCashier?: string;
@@ -48,6 +55,7 @@ function modeText(mode: ReceiptConnectionType): string {
 
 export const PosiflowReceiptPreview: React.FC<PosiflowReceiptPreviewProps> = ({
   invoice,
+  manualBill,
   settings,
   printer,
   fallbackCashier = '',
@@ -57,21 +65,28 @@ export const PosiflowReceiptPreview: React.FC<PosiflowReceiptPreviewProps> = ({
   const [notice, setNotice] = useState<Notice | null>(null);
   const [retryAction, setRetryAction] = useState<PrinterAction | null>(null);
 
-  const receiptDoc = useMemo(
-    () => buildInvoiceReceiptDocument(invoice, settings, fallbackCashier),
-    [invoice, settings, fallbackCashier],
-  );
+  const receiptDoc = useMemo(() => {
+    if (manualBill) return buildManualBillReceiptDocument(manualBill, settings, fallbackCashier);
+    if (invoice) return buildInvoiceReceiptDocument(invoice, settings, fallbackCashier);
+    return null;
+  }, [invoice, manualBill, settings, fallbackCashier]);
   const receiptConfig = useMemo(() => receiptRenderConfigFromSettings(settings), [settings]);
   const receiptMarkup = useMemo(
-    () => buildPosiflowReceiptMarkup(receiptDoc, receiptConfig),
+    () => (receiptDoc ? buildPosiflowReceiptMarkup(receiptDoc, receiptConfig) : ''),
     [receiptDoc, receiptConfig],
   );
   const receiptReady = receiptMarkup.length > 0;
+  const billNo = manualBill?.billNo ?? invoice?.invoiceNo ?? '';
+  const billId = manualBill?.id ?? invoice?.id ?? 0;
+  const billCustomerName =
+    manualBill?.customerName || invoice?.customerName || 'Walk-in Customer';
+  const billTotal = Number(manualBill ? manualBill.total : invoice?.total) || 0;
+  const billKindLabel = manualBill ? 'Saved manual bill' : 'Saved bill';
 
   useEffect(() => {
     setNotice(null);
     setRetryAction(null);
-  }, [invoice.id, invoice.invoiceNo]);
+  }, [billId, billNo]);
 
   const configuredMode = normalizeMode(settings.receiptConnectionType);
   const connectedDirect =
@@ -103,7 +118,9 @@ export const PosiflowReceiptPreview: React.FC<PosiflowReceiptPreviewProps> = ({
     setRetryAction(null);
     setBusyAction('print');
     try {
-      const result = await printer.printInvoice(invoice, settings, fallbackCashier);
+      const result = manualBill
+        ? await printer.printManualBill(manualBill, settings, fallbackCashier)
+        : await printer.printInvoice(invoice!, settings, fallbackCashier);
       setNotice(
         result.mode === 'system'
           ? {
@@ -130,9 +147,13 @@ export const PosiflowReceiptPreview: React.FC<PosiflowReceiptPreviewProps> = ({
     setRetryAction(null);
     setBusyAction('direct');
     try {
-      const result = await printer.printInvoiceDirect(invoice, settings, fallbackCashier, {
-        autoConnect: true,
-      });
+      const result = manualBill
+        ? await printer.printManualBillDirect(manualBill, settings, fallbackCashier, {
+            autoConnect: true,
+          })
+        : await printer.printInvoiceDirect(invoice!, settings, fallbackCashier, {
+            autoConnect: true,
+          });
       setNotice({
         kind: 'success',
         text: `Receipt sent directly to POSIFLOW via ${
@@ -195,8 +216,12 @@ export const PosiflowReceiptPreview: React.FC<PosiflowReceiptPreviewProps> = ({
     setRetryAction(null);
     printer.clearError();
     try {
-      printer.downloadPdf(invoice, settings, fallbackCashier);
-      setNotice({ kind: 'success', text: `PDF downloaded for ${invoice.invoiceNo}.` });
+      if (manualBill) {
+        printer.downloadManualBillPdf(manualBill, settings, fallbackCashier);
+      } else if (invoice) {
+        printer.downloadPdf(invoice, settings, fallbackCashier);
+      }
+      setNotice({ kind: 'success', text: `PDF downloaded for ${billNo}.` });
     } catch (err) {
       setNotice({
         kind: 'error',
@@ -219,7 +244,7 @@ export const PosiflowReceiptPreview: React.FC<PosiflowReceiptPreviewProps> = ({
           {receiptReady ? (
             <div
               className="max-h-[58vh] max-w-full overflow-y-auto overflow-x-auto bg-white border border-slate-300"
-              aria-label={`POSIFLOW 58mm receipt preview for ${invoice.invoiceNo}`}
+              aria-label={`POSIFLOW 58mm receipt preview for ${billNo}`}
             >
               <style>{POSIFLOW_RECEIPT_BASE_CSS}</style>
               <div dangerouslySetInnerHTML={{ __html: receiptMarkup }} />
@@ -245,13 +270,13 @@ export const PosiflowReceiptPreview: React.FC<PosiflowReceiptPreviewProps> = ({
             <Printer className="w-3.5 h-3.5" /> POSIFLOW 58mm Receipt
           </div>
           <h3 className="text-xl font-extrabold text-slate-900 mt-2">
-            {invoice.invoiceNo}
+            {billNo}
           </h3>
           <div className="text-xs text-slate-500 mt-1">
-            Saved bill • {invoice.customerName} • ₹{Number(invoice.total).toFixed(2)}
+            {billKindLabel} • {billCustomerName} • ₹{billTotal.toFixed(2)}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
-            Preview generated from the saved invoice. Printing and reprinting use these same saved
+            Preview generated from the saved bill. Printing and reprinting use these same saved
             values and never create a new sale.
           </div>
         </div>

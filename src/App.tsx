@@ -475,6 +475,8 @@ export default function App() {
               token={token}
               user={user}
               settings={data.settings}
+              receiptPrinter={receiptPrinter}
+              onNavigatePrinter={() => setActiveNav('printer')}
               showToast={showToast}
             />
           )}

@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { InvoiceRecord, ReceiptConnectionType, StoreSettings } from '../types/shopiq.ts';
+import type {
+  InvoiceRecord,
+  ManualBillRecord,
+  ReceiptConnectionType,
+  StoreSettings,
+} from '../types/shopiq.ts';
 import type { PrinterConnection, PrinterConnectionType } from '../lib/escpos.ts';
 import {
   buildInvoiceReceiptDocument,
+  buildManualBillReceiptDocument,
   buildReceiptEscPos,
   buildTestReceiptDocument,
   connectReceiptPrinter,
@@ -14,7 +20,7 @@ import {
   buildPosiflowReceiptHtml,
   printReceiptHtmlWithSystemDialog,
 } from '../lib/receiptHtml.ts';
-import { downloadInvoiceReceiptPdf } from '../lib/receiptPdf.ts';
+import { downloadInvoiceReceiptPdf, downloadManualBillReceiptPdf } from '../lib/receiptPdf.ts';
 
 export type ReceiptPrinterStatus = 'disconnected' | 'connecting' | 'connected';
 export type ReceiptPrintStatus = 'idle' | 'sending' | 'transmitted' | 'error';
@@ -402,6 +408,52 @@ export function usePosiflowPrinter() {
     [],
   );
 
+  const printManualBill = useCallback(
+    async (
+      bill: ManualBillRecord,
+      settings: StoreSettings,
+      fallbackCashier = '',
+    ): Promise<ReceiptPrintResult> => {
+      try {
+        const doc = buildManualBillReceiptDocument(bill, settings, fallbackCashier);
+        return await printDocument(doc, settings, `${bill.billNo || 'Manual Bill'} Receipt`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Receipt printing failed.';
+        setError((prev) => prev ?? message);
+        setPrintStatus('error');
+        throw err;
+      }
+    },
+    [printDocument],
+  );
+
+  const printManualBillDirect = useCallback(
+    async (
+      bill: ManualBillRecord,
+      settings: StoreSettings,
+      fallbackCashier = '',
+      options: { autoConnect?: boolean } = {},
+    ): Promise<ReceiptPrintResult> => {
+      try {
+        const doc = buildManualBillReceiptDocument(bill, settings, fallbackCashier);
+        return await printDocumentDirect(doc, settings, options);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Direct thermal printing failed.';
+        setError(message);
+        setPrintStatus('error');
+        throw err instanceof Error ? err : new Error(message);
+      }
+    },
+    [printDocumentDirect],
+  );
+
+  const downloadManualBillPdf = useCallback(
+    (bill: ManualBillRecord, settings: StoreSettings, fallbackCashier = '') => {
+      downloadManualBillReceiptPdf(bill, settings, fallbackCashier);
+    },
+    [],
+  );
+
   return {
     status,
     connectionType,
@@ -419,9 +471,12 @@ export function usePosiflowPrinter() {
     disconnect,
     printInvoice,
     printInvoiceDirect,
+    printManualBill,
+    printManualBillDirect,
     printTest,
     printTestDirect,
     downloadPdf,
+    downloadManualBillPdf,
     clearError: () => setError(null),
   };
 }

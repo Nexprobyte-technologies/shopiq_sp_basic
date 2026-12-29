@@ -15,20 +15,18 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { formatDisplayDate, formatMoney, formatQty, type ReceiptBill } from '../lib/receipt.ts';
 import {
-  buildReceiptHtml,
-  formatDisplayDate,
-  formatMoney,
-  formatQty,
-  printReceiptDocument,
-  shopInfoFromSettings,
-  type ReceiptBill,
-} from '../lib/receipt.ts';
-import { ThermalReceipt } from './ThermalReceipt.tsx';
+  buildManualBillReceiptDocument,
+  receiptRenderConfigFromSettings,
+} from '../lib/receiptEscpos.ts';
+import { buildPosiflowReceiptMarkup, POSIFLOW_RECEIPT_BASE_CSS } from '../lib/receiptHtml.ts';
+import { PosiflowReceiptPreview } from './PosiflowReceiptPreview.tsx';
+import type { PosiflowPrinterController } from '../hooks/usePosiflowPrinter.ts';
 import type {
   ManualBillItem,
   ManualBillRecord,
-  PaperWidth,
+  ReceiptConnectionType,
   StoreSettings,
   UserSession,
 } from '../types/shopiq.ts';
@@ -39,6 +37,8 @@ interface ManualBillingViewProps {
   token: string;
   user: UserSession;
   settings: StoreSettings;
+  receiptPrinter: PosiflowPrinterController;
+  onNavigatePrinter: () => void;
   showToast: (message: string) => void;
 }
 
@@ -104,13 +104,12 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
   token,
   user,
   settings,
+  receiptPrinter,
+  onNavigatePrinter,
   showToast,
 }) => {
   const initialNow = useMemo(() => new Date(), []);
   const [activeTab, setActiveTab] = useState<'new' | 'history'>('new');
-  const [paperWidth, setPaperWidth] = useState<PaperWidth>(
-    settings.paperWidth === '58mm' ? '58mm' : '80mm',
-  );
 
   const [billNo, setBillNo] = useState('');
   const [billDate, setBillDate] = useState(toDateInput(initialNow));
@@ -145,13 +144,7 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [selectedBill, setSelectedBill] = useState<ManualBillRecord | null>(null);
-  const [modalPaperWidth, setModalPaperWidth] = useState<PaperWidth>(
-    settings.paperWidth === '58mm' ? '58mm' : '80mm',
-  );
-
-  useEffect(() => {
-    setPaperWidth(settings.paperWidth === '58mm' ? '58mm' : '80mm');
-  }, [settings.paperWidth]);
+  const [posiflowBill, setPosiflowBill] = useState<ManualBillRecord | null>(null);
 
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -276,11 +269,6 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
     };
   }, [items, discountAmount, cgst, sgst, amountTendered]);
 
-  const shopInfo = useMemo(
-    () => shopInfoFromSettings(settings, domainLabel || 'Shop'),
-    [settings, domainLabel],
-  );
-
   const draftBill: ReceiptBill = useMemo(
     () => ({
       billNo: billNo || 'MB-PENDING',
@@ -314,6 +302,37 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
 
   const showingSaved = Boolean(savedBill && !formDirty);
   const previewBill: ReceiptBill = showingSaved && savedBill ? savedBill : draftBill;
+
+  const posiflowPreviewConfig = useMemo(
+    () => receiptRenderConfigFromSettings(settings),
+    [settings],
+  );
+  const previewMarkup = useMemo(
+    () =>
+      buildPosiflowReceiptMarkup(
+        buildManualBillReceiptDocument(
+          previewBill,
+          settings,
+          previewBill.counterName || user.name,
+        ),
+        posiflowPreviewConfig,
+      ),
+    [previewBill, settings, posiflowPreviewConfig, user.name],
+  );
+  const selectedMarkup = useMemo(
+    () =>
+      selectedBill
+        ? buildPosiflowReceiptMarkup(
+            buildManualBillReceiptDocument(
+              selectedBill,
+              settings,
+              selectedBill.createdBy || user.name,
+            ),
+            posiflowPreviewConfig,
+          )
+        : '',
+    [selectedBill, settings, posiflowPreviewConfig, user.name],
+  );
 
   const markDirty = (nextBillDate?: string) => {
     setFormDirty(true);
@@ -422,18 +441,34 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
     };
   };
 
-  const printBill = async (bill: ReceiptBill, width: PaperWidth) => {
+  const openPosiflowModal = (bill: ManualBillRecord) => {
+    setError(null);
+    setPrintStatus(null);
+    receiptPrinter.clearError();
+    setPosiflowBill(bill);
+  };
+
+  const printViaPosiflow = async (bill: ManualBillRecord) => {
+    if (printing) return;
     setPrinting(true);
     setPrintStatus(null);
     try {
-      const html = buildReceiptHtml(bill, shopInfo, width);
-      await printReceiptDocument(html);
+      const result = await receiptPrinter.printManualBill(
+        bill,
+        settings,
+        bill.createdBy || user.name,
+      );
       setPrintStatus({
         type: 'info',
-        text: `System print dialog opened for ${width} receipt. Select your installed receipt printer and confirm. The browser cannot verify that paper was physically printed.`,
+        text:
+          result.mode === 'system'
+            ? 'Browser/Windows print dialog opened. Select POSIFLOW 58printer with 58mm paper and confirm in the dialog.'
+            : `Receipt sent directly via ${
+                result.mode === 'usb' ? 'USB' : 'Bluetooth'
+              } (${result.bytes} bytes). The browser cannot verify physical printing; check the printed paper.`,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to open the print dialog.';
+      const message = err instanceof Error ? err.message : 'Unable to print the receipt.';
       setPrintStatus({ type: 'error', text: message });
       showToast(message);
     } finally {
@@ -475,6 +510,10 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
       showToast(isEditing ? `Bill ${bill.billNo} updated` : `Bill ${bill.billNo} saved`);
       setSelectedBill((prev) => (prev && prev.id === bill.id ? bill : prev));
       void loadHistory();
+      if (!isEditing && settings.autoPrintReceipt) {
+        openPosiflowModal(bill);
+        void printViaPosiflow(bill);
+      }
       return bill;
     } catch (err) {
       const message =
@@ -494,12 +533,12 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
 
   const handlePrintCurrent = async () => {
     if (printing || saving) return;
-    let bill: ReceiptBill | null = savedBill && !formDirty ? savedBill : null;
+    let bill: ManualBillRecord | null = savedBill && !formDirty ? savedBill : null;
     if (!bill) {
       bill = await handleSave();
       if (!bill) return;
     }
-    await printBill(bill, paperWidth);
+    openPosiflowModal(bill);
   };
 
   const resetFormToNew = () => {
@@ -635,7 +674,6 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
 
   const openBillModal = (bill: ManualBillRecord) => {
     setSelectedBill(bill);
-    setModalPaperWidth(paperWidth);
   };
 
   const filteredHistory = useMemo(() => {
@@ -709,6 +747,27 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
     </span>
   );
 
+  const printerMode: ReceiptConnectionType =
+    settings.receiptConnectionType === 'usb' ||
+    settings.receiptConnectionType === 'bluetooth'
+      ? settings.receiptConnectionType
+      : 'system';
+  const printerDirectConnected =
+    printerMode !== 'system' &&
+    receiptPrinter.status === 'connected' &&
+    receiptPrinter.connectionType === printerMode;
+  const printerReady = printerMode === 'system' || printerDirectConnected;
+  const printerSummary =
+    printerMode === 'system'
+      ? 'System Print Driver • Ready'
+      : receiptPrinter.status === 'connecting'
+        ? `Connecting ${printerMode === 'usb' ? 'USB' : 'Bluetooth'}…`
+        : printerDirectConnected
+          ? `${printerMode === 'usb' ? 'USB' : 'Bluetooth'} connected${
+              receiptPrinter.deviceLabel ? ` • ${receiptPrinter.deviceLabel}` : ''
+            }`
+          : `${printerMode === 'usb' ? 'USB' : 'Bluetooth'} not connected`;
+
   return (
     <div className="space-y-5 pop">
       {/* Header */}
@@ -759,22 +818,102 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">
-              Paper
-            </span>
-            {(['58mm', '80mm'] as PaperWidth[]).map((width) => (
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-100 px-2.5 py-1 rounded-full">
+            <Printer className="w-3.5 h-3.5" /> POSIFLOW 58mm Receipt
+          </span>
+        </div>
+      </div>
+
+      {/* POSIFLOW receipt printer status */}
+      <div className="glass card px-4 py-3 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                printerMode === 'system'
+                  ? 'bg-indigo-500'
+                  : printerDirectConnected
+                    ? 'bg-emerald-500'
+                    : receiptPrinter.status === 'connecting'
+                      ? 'bg-amber-500 animate-pulse'
+                      : 'bg-slate-400'
+              }`}
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold text-slate-900 truncate">
+                {settings.receiptPrinterName || 'POSIFLOW 58printer'}
+              </div>
+              <div className="text-[11px] text-slate-500 truncate">{printerSummary}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onNavigatePrinter}
+            className="text-[11px] font-extrabold text-indigo-700 hover:underline shrink-0"
+          >
+            Configure
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {printerMode !== 'system' &&
+            (printerDirectConnected ? (
               <button
-                key={width}
                 type="button"
-                onClick={() => setPaperWidth(width)}
-                className={`chip ${paperWidth === width ? 'active' : ''}`}
+                disabled={receiptPrinter.busy}
+                onClick={() => void receiptPrinter.disconnect()}
+                className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
-                {width}
+                Disconnect
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={
+                  receiptPrinter.busy ||
+                  receiptPrinter.status === 'connecting' ||
+                  (printerMode === 'usb'
+                    ? !receiptPrinter.supported.usb
+                    : !receiptPrinter.supported.bluetooth)
+                }
+                onClick={() =>
+                  void receiptPrinter.connect(printerMode === 'usb' ? 'usb' : 'bluetooth')
+                }
+                className="px-2.5 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {receiptPrinter.status === 'connecting' ? 'Connecting…' : 'Connect'}
               </button>
             ))}
-          </div>
+          <button
+            type="button"
+            disabled={
+              receiptPrinter.busy || receiptPrinter.printStatus === 'sending' || !printerReady
+            }
+            onClick={() => {
+              receiptPrinter.clearError();
+              void receiptPrinter.printTest(settings, domainLabel).catch(() => {});
+            }}
+            className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-[11px] font-bold hover:bg-slate-200 disabled:opacity-50 inline-flex items-center gap-1"
+          >
+            <Printer className="w-3 h-3" />
+            {receiptPrinter.printStatus === 'sending'
+              ? `Printing ${receiptPrinter.printProgress}%`
+              : 'Test Print'}
+          </button>
+          <button
+            type="button"
+            onClick={onNavigatePrinter}
+            className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-[11px] font-bold hover:bg-slate-200"
+          >
+            Settings
+          </button>
         </div>
+
+        {receiptPrinter.error && (
+          <div className="text-[11px] font-semibold text-rose-600 leading-snug">
+            {receiptPrinter.error}
+          </div>
+        )}
       </div>
 
       {activeTab === 'new' && (
@@ -1194,7 +1333,7 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
                 </button>
                 <span className="text-[11px] text-slate-500 font-semibold">
                   Receipt Preview shows the thermal receipt. Print Bill saves unsaved bills first,
-                  then opens the system print dialog.
+                  then opens the POSIFLOW 58mm receipt preview and print options.
                 </span>
               </div>
 
@@ -1231,22 +1370,9 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
                 {savedBadge}
               </div>
               <div className="flex items-center gap-2">
-                <div className="flex rounded-2xl bg-slate-100 p-1">
-                  {(['58mm', '80mm'] as PaperWidth[]).map((width) => (
-                    <button
-                      key={width}
-                      type="button"
-                      onClick={() => setPaperWidth(width)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-extrabold ${
-                        paperWidth === width
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      {width}
-                    </button>
-                  ))}
-                </div>
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-100 px-2.5 py-1 rounded-full">
+                  <Printer className="w-3.5 h-3.5" /> POSIFLOW 58mm
+                </span>
                 <button
                   type="button"
                   onClick={() => setPreviewOpen(false)}
@@ -1259,9 +1385,10 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
             </div>
 
             <div className="p-5 sm:p-6 pt-4 space-y-4 overflow-y-auto">
-              <div className="overflow-x-auto bg-slate-100 rounded-2xl p-4">
-                <div className="w-fit mx-auto">
-                  <ThermalReceipt bill={previewBill} shop={shopInfo} paperWidth={paperWidth} />
+              <div className="overflow-x-auto bg-slate-100 rounded-2xl p-4 flex justify-center">
+                <div className="max-h-[60vh] max-w-full overflow-y-auto overflow-x-auto bg-white border border-slate-300">
+                  <style>{POSIFLOW_RECEIPT_BASE_CSS}</style>
+                  <div dangerouslySetInnerHTML={{ __html: previewMarkup }} />
                 </div>
               </div>
 
@@ -1275,12 +1402,10 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
               <div className="flex items-start gap-2 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 font-medium">
                 <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                 <span>
-                  Printing uses the browser / OS print dialog. To use SEZNIK Josh on Windows,
-                  install its Windows driver from seznik.in/pages/drivers, connect/pair it, select
-                  58mm here and choose the printer in the dialog. SEZNIK Josh is a 2-inch label
-                  printer (WE PRINT app); for reliable full bill receipts use a receipt-capable
-                  printer such as SEZNIK DEV. Browsers cannot print directly over Bluetooth without
-                  a driver, vendor app or local bridge.
+                  Printing uses the POSIFLOW 58mm printer configured in Printer Settings. System
+                  Print Driver opens the browser / OS print dialog for POSIFLOW 58printer, while USB
+                  Direct / Bluetooth Direct sends the ESC/POS receipt straight to the POSIFLOW
+                  printer.
                 </span>
               </div>
 
@@ -1294,12 +1419,15 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handlePrintCurrent()}
+                  onClick={() => {
+                    setPreviewOpen(false);
+                    void handlePrintCurrent();
+                  }}
                   disabled={printing || saving}
                   className="grad2 text-white px-5 py-2.5 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 disabled:opacity-60"
                 >
                   <Printer className="w-4 h-4" />
-                  {printing ? 'Opening Print...' : `Print ${paperWidth} Receipt`}
+                  {printing ? 'Opening Print...' : 'POSIFLOW 58mm Print'}
                 </button>
               </div>
 
@@ -1520,8 +1648,14 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => void printBill(bill, paperWidth)}
-                              disabled={printing || deletingId === bill.id || bulkDeleting}
+                              onClick={() => {
+                                openPosiflowModal(bill);
+                                void printViaPosiflow(bill);
+                              }}
+                              disabled={
+                                printing || receiptPrinter.busy || deletingId === bill.id || bulkDeleting
+                              }
+                              title="Print the original saved bill again with POSIFLOW 58mm"
                               className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold hover:bg-slate-200 flex items-center gap-1 disabled:opacity-60"
                             >
                               <Printer className="w-3.5 h-3.5" /> Reprint
@@ -1608,22 +1742,9 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <div className="flex rounded-2xl bg-slate-100 p-1">
-                  {(['58mm', '80mm'] as PaperWidth[]).map((width) => (
-                    <button
-                      key={width}
-                      type="button"
-                      onClick={() => setModalPaperWidth(width)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-extrabold ${
-                        modalPaperWidth === width
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      {width}
-                    </button>
-                  ))}
-                </div>
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-100 px-2.5 py-1 rounded-full">
+                  <Printer className="w-3.5 h-3.5" /> POSIFLOW 58mm
+                </span>
                 <button
                   type="button"
                   onClick={() => setSelectedBill(null)}
@@ -1637,13 +1758,10 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
 
             <div className="overflow-y-auto p-5 sm:p-6 pt-4">
               <div className="grid lg:grid-cols-[auto_minmax(0,1fr)] gap-5 items-start">
-                <div className="overflow-x-auto bg-slate-100 rounded-2xl p-3">
-                  <div className="w-fit mx-auto">
-                    <ThermalReceipt
-                      bill={selectedBill}
-                      shop={shopInfo}
-                      paperWidth={modalPaperWidth}
-                    />
+                <div className="overflow-x-auto bg-slate-100 rounded-2xl p-3 flex justify-center">
+                  <div className="max-h-[60vh] max-w-full overflow-y-auto overflow-x-auto bg-white border border-slate-300">
+                    <style>{POSIFLOW_RECEIPT_BASE_CSS}</style>
+                    <div dangerouslySetInnerHTML={{ __html: selectedMarkup }} />
                   </div>
                 </div>
               <div className="space-y-4 text-sm">
@@ -1720,12 +1838,16 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => void printBill(selectedBill, modalPaperWidth)}
+                  onClick={() => {
+                    const bill = selectedBill;
+                    setSelectedBill(null);
+                    openPosiflowModal(bill);
+                  }}
                   disabled={printing}
                   className="w-full grad2 text-white px-5 py-3 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 disabled:opacity-60"
                 >
                   <Printer className="w-4 h-4" />
-                  {printing ? 'Opening Print...' : `Print ${modalPaperWidth} Receipt`}
+                  POSIFLOW 58mm Print
                 </button>
 
                 {printStatus && (
@@ -1751,6 +1873,37 @@ export const ManualBillingView: React.FC<ManualBillingViewProps> = ({
               </div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* POSIFLOW 58mm receipt print modal */}
+      {posiflowBill && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+          <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] overflow-y-auto shadow-2xl p-6 pop">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-200 no-print">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-100 px-2.5 py-1 rounded-full">
+                <Printer className="w-3.5 h-3.5" /> POSIFLOW 58mm Receipt
+              </div>
+              <button
+                type="button"
+                onClick={() => setPosiflowBill(null)}
+                className="p-2 rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200"
+                aria-label="Close POSIFLOW receipt"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <PosiflowReceiptPreview
+              manualBill={posiflowBill}
+              settings={settings}
+              printer={receiptPrinter}
+              fallbackCashier={user.name}
+              onOpenPrinterSettings={() => {
+                setPosiflowBill(null);
+                onNavigatePrinter();
+              }}
+            />
           </div>
         </div>
       )}

@@ -1,8 +1,10 @@
-import type { InvoiceRecord, StoreSettings } from '../types/shopiq.ts';
+import type { InvoiceRecord, ManualBillRecord, StoreSettings } from '../types/shopiq.ts';
 import {
   buildInvoiceReceiptDocument,
+  buildManualBillReceiptDocument,
   receiptRenderConfigFromSettings,
   renderReceiptCanvas,
+  type ReceiptDocument,
 } from './receiptEscpos.ts';
 
 const DPI = 203;
@@ -90,25 +92,15 @@ export function buildReceiptPdfBlob(
   return new Blob(parts as unknown as BlobPart[], { type: 'application/pdf' });
 }
 
-export function buildInvoiceReceiptPdfBlob(
-  invoice: InvoiceRecord,
-  settings: StoreSettings,
-  fallbackCashier = '',
-): Blob {
+function buildReceiptPdfFromDocument(doc: ReceiptDocument, settings: StoreSettings): Blob {
   const config = receiptRenderConfigFromSettings(settings);
-  const doc = buildInvoiceReceiptDocument(invoice, settings, fallbackCashier);
   const canvas = renderReceiptCanvas(doc, config);
   if (!canvas) throw new Error('PDF receipt rendering is not available in this browser.');
   return buildReceiptPdfBlob(canvas, config.paperWidthMm);
 }
 
-export function downloadInvoiceReceiptPdf(
-  invoice: InvoiceRecord,
-  settings: StoreSettings,
-  fallbackCashier = '',
-): void {
-  const blob = buildInvoiceReceiptPdfBlob(invoice, settings, fallbackCashier);
-  const fileName = `${String(invoice.invoiceNo || 'receipt').replace(/[^a-zA-Z0-9._-]+/g, '_')}-receipt.pdf`;
+function downloadReceiptPdfBlob(blob: Blob, billNo: string): void {
+  const fileName = `${String(billNo || 'receipt').replace(/[^a-zA-Z0-9._-]+/g, '_')}-receipt.pdf`;
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -118,4 +110,48 @@ export function downloadInvoiceReceiptPdf(
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+export function buildInvoiceReceiptPdfBlob(
+  invoice: InvoiceRecord,
+  settings: StoreSettings,
+  fallbackCashier = '',
+): Blob {
+  return buildReceiptPdfFromDocument(
+    buildInvoiceReceiptDocument(invoice, settings, fallbackCashier),
+    settings,
+  );
+}
+
+export function downloadInvoiceReceiptPdf(
+  invoice: InvoiceRecord,
+  settings: StoreSettings,
+  fallbackCashier = '',
+): void {
+  downloadReceiptPdfBlob(
+    buildInvoiceReceiptPdfBlob(invoice, settings, fallbackCashier),
+    invoice.invoiceNo,
+  );
+}
+
+export function buildManualBillReceiptPdfBlob(
+  bill: ManualBillRecord,
+  settings: StoreSettings,
+  fallbackCashier = '',
+): Blob {
+  return buildReceiptPdfFromDocument(
+    buildManualBillReceiptDocument(bill, settings, fallbackCashier),
+    settings,
+  );
+}
+
+export function downloadManualBillReceiptPdf(
+  bill: ManualBillRecord,
+  settings: StoreSettings,
+  fallbackCashier = '',
+): void {
+  downloadReceiptPdfBlob(
+    buildManualBillReceiptPdfBlob(bill, settings, fallbackCashier),
+    bill.billNo,
+  );
 }

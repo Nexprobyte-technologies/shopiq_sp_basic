@@ -1,4 +1,4 @@
-import type { InvoiceRecord, StoreSettings } from '../types/shopiq.ts';
+import type { InvoiceRecord, ManualBillRecord, StoreSettings } from '../types/shopiq.ts';
 import { printHtmlDocument } from './browserPrint.ts';
 import {
   connectEscPosPrinter,
@@ -212,6 +212,95 @@ export function buildInvoiceReceiptDocument(
     total,
     showPayment: settings.receiptShowPayment !== false,
     paymentMethod: invoice.paymentMethod || 'Cash',
+    amountReceived,
+    balance,
+    taxNote: settings.receiptShowTax !== false ? (settings.taxInfo || '').trim() : '',
+    footerLines: normalizeFooter(settings.receiptFooter),
+  };
+}
+
+export interface ManualBillReceiptInput {
+  billNo: string;
+  billDate: string;
+  billTime: string;
+  customerName: string;
+  customerPhone: string;
+  counterName: string;
+  itemsJson: ManualBillRecord['itemsJson'];
+  subtotal: number;
+  discountAmount: number;
+  cgst: number;
+  sgst: number;
+  total: number;
+  amountTendered: number;
+  balance: number;
+  createdBy?: string;
+}
+
+function formatManualBillDateTime(bill: ManualBillReceiptInput): string {
+  const date = String(bill.billDate || '').trim();
+  const time = String(bill.billTime || '').trim();
+  if (!date) return time;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  const dateLabel = match ? `${match[3]}/${match[2]}/${match[1]}` : date;
+  return time ? `${dateLabel} ${time}` : dateLabel;
+}
+
+export function buildManualBillReceiptDocument(
+  bill: ManualBillReceiptInput,
+  settings: StoreSettings,
+  fallbackCashier = '',
+): ReceiptDocument {
+  const grossSubtotal = Number(bill.subtotal) || 0;
+  const discount = Math.max(0, Number(bill.discountAmount) || 0);
+  const showDiscountToggle = settings.receiptShowDiscount !== false;
+  const showDiscount = showDiscountToggle && discount > 0;
+  const tax = (Number(bill.cgst) || 0) + (Number(bill.sgst) || 0);
+  const total = Number(bill.total) || 0;
+  const rawCustomerName = (bill.customerName || '').trim();
+  const customerName =
+    rawCustomerName && rawCustomerName !== 'Walk-in Customer' ? rawCustomerName : '';
+  const tenderedNumber = Number(bill.amountTendered);
+  const amountReceived = Number.isFinite(tenderedNumber) ? tenderedNumber : total;
+  const balanceNumber = Number(bill.balance);
+  const balance = Number.isFinite(balanceNumber) ? balanceNumber : amountReceived - total;
+
+  return {
+    header: (settings.receiptHeader || 'SHOPIQ').trim().slice(0, 40) || 'SHOPIQ',
+    businessName: (settings.shopName || '').trim(),
+    address: (settings.shopAddress || '').trim(),
+    phone: (settings.shopPhone || '').trim(),
+    gstin: (settings.gstNumber || '').trim(),
+    billNo: bill.billNo || '',
+    dateTime: formatManualBillDateTime(bill),
+    cashier:
+      (bill.createdBy || '').trim() ||
+      fallbackCashier.trim() ||
+      (bill.counterName || '').trim() ||
+      'Cashier',
+    customerName,
+    customerPhone: customerName ? (bill.customerPhone || '').trim() : '',
+    showSku: false,
+    items: (bill.itemsJson || []).map((item) => {
+      const price = Number(item.rate) || 0;
+      const qty = Number(item.qty) || 0;
+      const amount = Number(item.amount);
+      return {
+        sku: '',
+        name: item.name || 'Item',
+        qty,
+        price,
+        amount: Number.isFinite(amount) ? amount : price * qty,
+      };
+    }),
+    showDiscount,
+    subtotal: showDiscountToggle ? grossSubtotal : grossSubtotal - discount,
+    discount,
+    showTax: settings.receiptShowTax !== false && tax > 0,
+    tax,
+    total,
+    showPayment: settings.receiptShowPayment !== false,
+    paymentMethod: 'Cash',
     amountReceived,
     balance,
     taxNote: settings.receiptShowTax !== false ? (settings.taxInfo || '').trim() : '',
@@ -1133,6 +1222,17 @@ export function buildInvoiceReceiptEscPos(
 ): Uint8Array {
   return buildReceiptEscPos(
     buildInvoiceReceiptDocument(invoice, settings, fallbackCashier),
+    settings,
+  );
+}
+
+export function buildManualBillReceiptEscPos(
+  bill: ManualBillReceiptInput,
+  settings: StoreSettings,
+  fallbackCashier = '',
+): Uint8Array {
+  return buildReceiptEscPos(
+    buildManualBillReceiptDocument(bill, settings, fallbackCashier),
     settings,
   );
 }
